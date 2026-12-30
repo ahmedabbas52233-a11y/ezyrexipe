@@ -80,3 +80,28 @@ def test_falsy_values_are_cached_by_peek_semantics(value):
     cache: TTLCache = TTLCache(ttl=60)
     cache.set("k", value)
     assert cache.peek("k") == value
+
+
+def test_cancelling_one_caller_does_not_fail_the_others():
+    """A client that disconnects mid-load must not take everyone else's request down with it."""
+    cache: TTLCache[str] = TTLCache(ttl=60)
+    calls = 0
+
+    async def slow() -> str:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        return "value"
+
+    async def run() -> str:
+        first = asyncio.create_task(cache.get_or_load("k", slow))
+        await asyncio.sleep(0.01)
+        second = asyncio.create_task(cache.get_or_load("k", slow))
+        await asyncio.sleep(0.01)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        return await second
+
+    assert asyncio.run(run()) == "value"
+    assert calls == 1

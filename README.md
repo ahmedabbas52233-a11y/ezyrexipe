@@ -56,7 +56,7 @@ Desktop window instead of a browser tab:
 
 ```bash
 pip install -e ".[desktop]"
-python -m ezyrexipe --desktop      # falls back to your browser if pywebview is unavailable
+python -m ezyrexipe --desktop      # port 8731; falls back to your browser if pywebview is unavailable
 ```
 
 No internet? Run against a built-in fake of TheMealDB:

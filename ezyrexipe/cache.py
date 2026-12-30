@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, Generic, TypeVar
+from typing import Generic, TypeVar
 
 T = TypeVar("T")
 
@@ -52,21 +52,19 @@ class TTLCache(Generic[T]):
         if hit is not None:
             return hit
 
-        pending = self._inflight.get(key)
-        if pending is not None:
-            return await pending
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.ensure_future(self._load(key, loader))
+            # If every caller gives up (client disconnects), nobody awaits the task: mark any error as seen.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            self._inflight[key] = task
+        # shield: cancelling one waiting request must not cancel the shared load for everyone else.
+        return await asyncio.shield(task)
 
-        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        self._inflight[key] = future
+    async def _load(self, key: str, loader: Callable[[], Awaitable[T]]) -> T:
         try:
             value = await loader()
-        except BaseException as exc:
-            future.set_exception(exc)
-            future.exception()  # mark retrieved so asyncio does not warn when nobody awaits
-            raise
-        else:
             self.set(key, value)
-            future.set_result(value)
             return value
         finally:
             self._inflight.pop(key, None)

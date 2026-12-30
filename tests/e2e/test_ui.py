@@ -78,6 +78,30 @@ def test_show_more_loads_the_next_dishes_and_keeps_focus_there(page: Page):
     expect(page.locator(".card-main").nth(5)).to_be_focused()
 
 
+def test_show_more_never_repeats_a_dish(page: Page):
+    everything: list[dict] = []
+
+    def first_five(route):
+        body = route.fetch().json()
+        everything.extend(body["items"])
+        route.fulfill(json={"total": body["total"], "items": body["items"][:5]})
+
+    def overlapping(route):
+        # The server reshuffled in between: the next page repeats two dishes that are already on screen.
+        route.fulfill(json={"total": 12, "items": everything[3:8]})
+
+    page.route("**/api/dishes?offset=0**", first_five)
+    page.route("**/api/dishes?offset=5**", overlapping)
+    page.reload()
+    expect(page.locator(".card")).to_have_count(5)
+    page.get_by_role("button", name="Show more dishes").click()
+    expect(page.locator(".card")).to_have_count(8)
+    ids = page.locator(".card-main").evaluate_all("els => els.map(e => e.dataset.open)")
+    assert len(ids) == len(set(ids))
+    expect(page.locator("#status")).to_have_text("3 more dishes loaded")
+    expect(page.locator(".card-main").nth(5)).to_be_focused()
+
+
 def test_all_cuisines_page_lists_cuisines_and_categories(page: Page):
     nav(page, "cuisines")
     expect(page.get_by_role("heading", name=re.compile("Cuisines \\(\\d+\\)"))).to_be_visible()
@@ -104,6 +128,17 @@ def test_search_and_empty_state(page: Page):
     expect(page.locator(".card-title")).to_have_text("Chicken Tikka Masala")
     page.fill("#search-input", "zzzzzz")
     expect(page.get_by_role("heading", name="No recipes found")).to_be_visible()
+
+
+def test_typing_a_search_does_not_fill_the_back_button_history(page: Page):
+    page.fill("#search-input", "tikka")
+    expect(page.locator(".card")).to_have_count(1)
+    expect(page.locator(".card-title")).to_have_text("Chicken Tikka Masala")
+    page.fill("#search-input", "dal")
+    expect(page.locator(".card-title")).to_have_text("Lentil Dal")
+    page.go_back()  # one Back press leaves the search entirely
+    expect(page).not_to_have_url(re.compile("search"))
+    expect(page.locator("#picks-title")).to_be_visible()
 
 
 def test_diet_filter(page: Page):

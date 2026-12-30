@@ -185,6 +185,28 @@ class TestImageProxy:
         self.serve(upstream, lambda r: httpx.Response(404))
         assert client.get("/api/image", params={"u": self.PHOTO}).status_code == 404
 
+    def test_follows_redirects_only_to_allowed_hosts(self, client, upstream):
+        seen = []
+
+        def handler(request):
+            seen.append(str(request.url))
+            if request.url.host == "www.themealdb.com":
+                return httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data"})
+            return httpx.Response(200, content=b"secret", headers={"content-type": "image/jpeg"})
+
+        self.serve(upstream, handler)
+        assert client.get("/api/image", params={"u": self.PHOTO}).status_code == 404
+        assert all("169.254.169.254" not in url for url in seen)
+
+    def test_follows_a_redirect_within_themealdb(self, client, upstream):
+        def handler(request):
+            if request.url.path.startswith("/images/media/meals/abc.jpg"):
+                return httpx.Response(301, headers={"location": "https://themealdb.com/cdn/abc.jpg"})
+            return httpx.Response(200, content=b"img", headers={"content-type": "image/jpeg"})
+
+        self.serve(upstream, handler)
+        assert client.get("/api/image", params={"u": self.PHOTO}).status_code == 200
+
     def test_refuses_oversized_images(self, client, upstream):
         big = b"0" * 4_000_001
         self.serve(
@@ -241,3 +263,12 @@ def test_dishes_neighbours_come_from_different_categories(client):
 def test_dishes_validates_paging(client):
     assert client.get("/api/dishes", params={"limit": 500}).status_code == 422
     assert client.get("/api/dishes", params={"offset": -1}).status_code == 422
+
+
+def test_interactive_docs_get_their_own_looser_policy(client):
+    docs = client.get("/api/docs")
+    assert docs.status_code == 200
+    assert "cdn.jsdelivr.net" in docs.headers["content-security-policy"]
+    # ...while the app itself stays locked down.
+    assert "jsdelivr" not in client.get("/api/health").headers["content-security-policy"]
+    assert "script-src 'self';" in client.get("/api/health").headers["content-security-policy"]

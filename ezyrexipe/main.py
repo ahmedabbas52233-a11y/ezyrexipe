@@ -35,7 +35,16 @@ CSP = (
 )
 
 
+# The interactive docs page loads Swagger UI from a CDN and runs an inline script, so it needs a looser policy
+# than the app itself. It only applies to /api/docs.
+DOCS_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; connect-src 'self'; frame-ancestors 'none'"
+)
+
 MAX_IMAGE_BYTES = 4_000_000
+MAX_REDIRECTS = 3
 IMAGE_CACHE = "public, max-age=604800, immutable"
 
 
@@ -64,9 +73,8 @@ def create_app(
 
                 async def warm_up() -> None:
                     with contextlib.suppress(Exception):
-                        await asyncio.gather(
-                            app.state.db.areas(), app.state.db.categories(), app.state.db.featured()
-                        )
+                        # The home page is the dish catalogue, so that is what the first visitor needs ready.
+                        await asyncio.gather(app.state.db.areas(), app.state.db.catalog())
 
                 warm = asyncio.create_task(warm_up())
             yield
@@ -95,10 +103,10 @@ def create_app(
     @app.middleware("http")
     async def headers(request: Request, call_next):  # type: ignore[no-untyped-def]
         response = await call_next(request)
-        response.headers["Content-Security-Policy"] = CSP
+        path = request.url.path
+        response.headers["Content-Security-Policy"] = DOCS_CSP if path.startswith("/api/docs") else CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        path = request.url.path
         if (
             request.method == "GET"
             and response.status_code == 200
@@ -132,13 +140,28 @@ def create_app(
             raise HTTPException(422, "Unsupported image address")
         http: httpx.AsyncClient = request.app.state.db._http
 
+        async def get(url: str) -> httpx.Response | None:
+            """GET with redirects followed by hand, so every hop is checked against the host allow-list."""
+            for _ in range(MAX_REDIRECTS + 1):
+                upstream = await http.get(url, follow_redirects=False)
+                location = upstream.headers.get("location")
+                if not (upstream.is_redirect and location):
+                    return upstream
+                url = str(httpx.URL(url).join(location))
+                hop = urlparse(url)
+                if hop.scheme not in {"http", "https"} or hop.hostname not in image_hosts:
+                    return None
+            return None
+
         async def fetch() -> tuple[bytes, str]:
             # TheMealDB serves resized copies at <image>/small|medium|large; fall back to the original file.
             candidates = [u] if size == "original" else [f"{u.rstrip('/')}/{size}", u]
             for candidate in candidates:
                 try:
-                    upstream = await http.get(candidate, follow_redirects=True)
+                    upstream = await get(candidate)
                 except httpx.HTTPError:
+                    continue
+                if upstream is None:
                     continue
                 kind = upstream.headers.get("content-type", "").split(";")[0].strip().lower()
                 ok = upstream.status_code == 200 and kind.startswith("image/")

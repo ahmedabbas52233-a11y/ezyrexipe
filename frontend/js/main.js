@@ -138,6 +138,7 @@ async function buildPage(name, param) {
         note: 'A mix of cuisines and categories. Use “All cuisines” above to browse by country.',
         items,
         total,
+        offset: items.length, // how far into the catalogue we have read (items may be fewer if repeats were dropped)
         empty: { title: 'No dishes match this filter', text: 'Choose “All dishes” to see everything.' },
         isHome: true,
       };
@@ -215,7 +216,7 @@ async function show(page, mine) {
     ${page.isHome ? html`<h2 class="section-title" id="picks-title">${page.title}</h2><p class="section-note">${page.note}</p>` : headHtml(page.title, note, page.back)}
     ${page.items.length || filters.diet !== 'any' ? filterBarHtml(filters.diet) : ''}
     ${shown.length ? gridHtml(shown) : stateHtml(page.empty ?? { title: 'Nothing to show' })}
-    ${page.total > page.items.length ? moreHtml(page.items.length, page.total) : ''}`);
+    ${page.total > (page.offset ?? page.items.length) ? moreHtml(page.items.length, page.total) : ''}`);
   afterShow(page.isHome ? '' : page.title, shown.length);
 }
 
@@ -266,12 +267,18 @@ view.addEventListener('click', async (e) => {
     button.disabled = true;
     button.textContent = 'Loading…';
     try {
-      const before = currentPage.items.length;
-      const next = await api.dishes(before, PAGE_SIZE);
-      currentPage.items.push(...next.items);
+      const next = await api.dishes(currentPage.offset, PAGE_SIZE);
+      // The server reshuffles its catalogue now and then; never show the same dish twice.
+      const known = new Set(currentPage.items.map((i) => i.id));
+      const fresh = next.items.filter((i) => !known.has(i.id));
+      currentPage.items.push(...fresh);
+      currentPage.offset += next.items.length;
       currentPage.total = next.total;
       await show(currentPage, token);
-      $$('.card-main', view)[before]?.focus(); // keyboard and screen-reader users land on the first new dish
+      // Keyboard and screen-reader users land on the first new dish (it may be hidden by a diet filter).
+      const added = new Set(fresh.map((i) => i.id));
+      $$('.card-main', view).find((b) => added.has(b.dataset.open))?.focus();
+      $('#status').textContent = `${fresh.length} more dishes loaded`;
     } catch (error) {
       button.disabled = false;
       button.textContent = 'Show more dishes';
@@ -305,8 +312,14 @@ randomBtn.addEventListener('click', async () => {
 const searchInput = $('#search-input');
 function runSearch() {
   const q = searchInput.value.trim();
-  if (q.length >= 2) go(`#/search/${encodeURIComponent(q)}`);
-  else if (!q && parseHash().name === 'search') go('#/');
+  if (q.length >= 2) {
+    const hash = `#/search/${encodeURIComponent(q)}`;
+    // While typing, replace the history entry instead of adding one per pause, so Back leaves the search.
+    if (parseHash().name === 'search') location.replace(hash);
+    else go(hash);
+  } else if (!q && parseHash().name === 'search') {
+    location.replace('#/');
+  }
 }
 searchInput.addEventListener('input', debounce(runSearch, 400));
 $('#search-form').addEventListener('submit', (e) => {
